@@ -1,0 +1,53 @@
+# Start: docker compose up --build -d
+# Host-Ports bewusst ausserhalb 80xx: Classifier 18080, Prometheus 19090, Grafana 13000.
+# Im Docker-Netz läuft der Classifier auf classifier-service:8080 (Scrape-Target).
+services:
+  classifier-service:
+    build: .
+    image: kommentar-classifier:1.0
+    ports:
+      - "18080:8080"
+    environment:
+      MODEL_ID: "facebook/bart-large-mnli"
+      MODEL_DEVICE: "cpu"
+      TORCH_NUM_THREADS: "8"    # CPU-Threads für die Inference
+      BATCH_WINDOW_MS: "200"   # Zeitfenster: Batch spätestens 200 ms nach erstem Kommentar
+      MAX_BATCH_SIZE: "8"      # Batch voll bei 8 Kommentaren -> sofort klassifizieren
+      MAX_QUEUE_SIZE: "1000"   # darüber HTTP 503 (Backpressure)
+      HYPOTHESIS_TEMPLATE: "This comment is an example of {}."
+    volumes:
+      - hf-cache:/models       # Modell-Cache, Download nur beim ersten Start
+    restart: unless-stopped
+
+  prometheus:
+    image: prom/prometheus:v2.55.1
+    command:
+      - "--config.file=/etc/prometheus/prometheus.yml"
+    volumes:
+      - ./prometheus.yml:/etc/prometheus/prometheus.yml:ro
+    ports:
+      - "19090:9090"
+    depends_on:
+      - classifier-service
+    restart: unless-stopped
+
+  grafana:
+    image: grafana/grafana:11.4.0
+    ports:
+      - "13000:3000"
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: admin
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_AUTH_ANONYMOUS_ENABLED: "true"      # Dashboard ohne Login lesbar (nur lokal)
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /var/lib/grafana/dashboards/kommentar_classifier.json
+    volumes:
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./grafana/dashboards:/var/lib/grafana/dashboards:ro
+    depends_on:
+      - prometheus
+    restart: unless-stopped
+
+volumes:
+  hf-cache:
